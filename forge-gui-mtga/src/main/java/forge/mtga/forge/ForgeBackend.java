@@ -52,7 +52,7 @@ public final class ForgeBackend implements GameBackend {
     private static final String DEFAULT_MATCH_ID = "local-match-1";
 
     // prompt ids from the client card DB (table Prompts -> Localizations_enUS)
-    private static final int PROMPT_MULLIGAN = 34, PROMPT_TARGETS = 1041, PROMPT_DISCARD = 14, PROMPT_CHOOSE_MODES = 83,
+    private static final int PROMPT_MULLIGAN = 34, PROMPT_TARGETS = 10, PROMPT_DISCARD = 14, PROMPT_CHOOSE_MODES = 83,
             PROMPT_X = 51, PROMPT_ORDER = 42, PROMPT_PAY_2_LIFE = 2233, PROMPT_PAY_N_LIFE = 8167, PROMPT_CHOOSE_CARD = 2428,
             PROMPT_CHOOSE_TWO = 193, PROMPT_SACRIFICE = 1029, PROMPT_EXPLORE = 115,
             PROMPT_RETURN_CREATURE = 1422;
