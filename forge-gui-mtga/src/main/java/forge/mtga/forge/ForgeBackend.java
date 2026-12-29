@@ -1383,6 +1383,17 @@ public final class ForgeBackend implements GameBackend {
             rigAdd(p, "Den Protector", ZoneType.Hand, 0);
             return;
         }
+        if ("provisioner".equals(rig)) {
+            rigAdd(p, "Tireless Provisioner", ZoneType.Battlefield, 0);
+            rigAdd(p, "Forest", ZoneType.Hand, 0);
+            return;
+        }
+        if ("submersible".equals(rig)) {
+            for (int i = 0; i < 3; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
+            rigAdd(p, "Invasion Submersible", ZoneType.Battlefield, 0);
+            rigAdd(p, "Grizzly Bears", ZoneType.Battlefield, 0);
+            return;
+        }
         if ("waterbend".equals(rig)) {
             for (int i = 0; i < 5; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
             rigAdd(p, "Katara, Bending Prodigy", ZoneType.Battlefield, 0);
@@ -1745,8 +1756,10 @@ public final class ForgeBackend implements GameBackend {
             com.wizards.mtga.gre.Prompt.Builder pb = sn.getPromptBuilder().setPromptId(promptId);
             req.getPromptBuilder().setPromptId(promptId);
             if (promptParam != null) {
-                pb.addParameters(numberParam(promptParam, max));
-                req.getPromptBuilder().addParameters(numberParam(promptParam, max));
+                PromptParameter param = promptId == PROMPT_FORGE_TEXT
+                        ? textParam("Text", promptParam) : numberParam(promptParam, max);
+                pb.addParameters(param);
+                req.getPromptBuilder().addParameters(param);
             }
         }
         System.out.println("[mtga] asking select " + min + ".." + max + " of " + byId.keySet() + " ctx=" + context);
@@ -4425,7 +4438,7 @@ public final class ForgeBackend implements GameBackend {
         public forge.game.cost.PaymentDecision visit(forge.game.cost.CostBlight cost) {
             List<Card> options = valid(player.getCardsIn(ZoneType.Battlefield), cost.getType());
             options.removeIf(forge.game.card.CardPredicates.canReceiveCounters(cost.getCounter()).negate());
-            forge.game.cost.PaymentDecision pick = ask(options, 1, 0);
+            forge.game.cost.PaymentDecision pick = ask(options, 1, db.promptId(cost.toString()));
             return pick != null ? pick : super.visit(cost);
         }
 
@@ -4637,8 +4650,12 @@ public final class ForgeBackend implements GameBackend {
                     min++;
                 }
             }
+            String count = min == max ? Integer.toString(max) : min == 0 ? "up to " + max : min + " to " + max;
+            String instruction = "Waterbend: Tap " + count + (max == 1 ? " artifact or creature." : " artifacts or creatures.")
+                    + " Each pays for {1}.";
             Iterable<Card> picked = payingWaterbend == sa
-                    ? askSelectCards(cards, min, max, com.wizards.mtga.gre.SelectionContext.SelectionContext_Resolution, 0, null, sa.getHostCard())
+                    ? askSelectCards(cards, min, max, com.wizards.mtga.gre.SelectionContext.SelectionContext_Resolution,
+                            PROMPT_FORGE_TEXT, instruction, sa.getHostCard())
                     : cards.subList(0, max);
             Map<Card, forge.card.mana.ManaCostShard> result = new java.util.LinkedHashMap<>();
             for (Card c : picked) result.put(c, forge.card.mana.ManaCostShard.GENERIC);
