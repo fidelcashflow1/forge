@@ -149,7 +149,7 @@ final class PremierDrafts {
         List<Integer> grps = new ArrayList<>();
         int missing = 0;
         for (PaperCard c : cards) {
-            int g = db.grpId(c.getName());
+            int g = grp(c);
             if (g != 0) grps.add(g);
             else missing++;
         }
@@ -377,13 +377,13 @@ final class PremierDrafts {
 
     /** The packs of the event (throws when the product cannot be opened). */
     TableDraft openPacks(Spec spec) {
-        return spec.isCube() ? TableDraft.forCube(spec.cubeFile(), c -> db.grpId(c.getName()) != 0)
+        return spec.isCube() ? TableDraft.forCube(spec.cubeFile(), this::shown)
                 : TableDraft.forSet(StaticData.instance().getEditions().get(spec.setCode()));
     }
 
-    boolean shown(PaperCard c) { return db.grpId(c.getName()) != 0; }
+    boolean shown(PaperCard c) { return grp(c) != 0; }
 
-    int grp(PaperCard c) { return db.grpId(c.getName()); }
+    int grp(PaperCard c) { return db.draftGrpId(c); }
 
     List<Integer> grps(List<PaperCard> cards) {
         List<Integer> out = new ArrayList<>(cards.size());

@@ -16,6 +16,8 @@ public final class CardDb {
     private final File file;
     private final Map<Integer, String> nameByGrp = new HashMap<>();
     private final Map<String, Integer> grpByName = new HashMap<>();
+    private record DraftKey(String name, String set, String number) { }
+    private final Map<DraftKey, Integer> draftPrintings = new HashMap<>();
     /** Names whose entry in {@link #grpByName} is a preferred printing: no other row may replace it. */
     private final java.util.Set<String> preferredName = new java.util.HashSet<>();
     private final Map<Integer, Integer> titleByGrp = new HashMap<>();
@@ -75,7 +77,7 @@ public final class CardDb {
             // Alchemy "A-" sprite) there is also a plain Formatted=0 row. Split cards are titled "Commit /// Memory".
             try (ResultSet rs = st.executeQuery(
                     "select c.GrpId, coalesce(p.Loc, f.Loc), c.IsPrimaryCard, c.IsToken, c.IsDigitalOnly, c.IsRebalanced, c.TitleId, c.AbilityIds, "
-                            + "c.AbilityIdToLinkedTokenGrpId, c.Power, c.Toughness, c.LinkedFaceGrpIds, c.ExpansionCode, c.DigitalReleaseSet, c.ArtId, c.InterchangeableTitleId "
+                            + "c.AbilityIdToLinkedTokenGrpId, c.Power, c.Toughness, c.LinkedFaceGrpIds, c.ExpansionCode, c.DigitalReleaseSet, c.ArtId, c.InterchangeableTitleId, c.CollectorNumber "
                             + "from Cards c left join Localizations_enUS p on p.LocId = c.TitleId and p.Formatted = 0 "
                             + "left join Localizations_enUS f on f.LocId = c.TitleId and f.Formatted = 1 where coalesce(p.Loc, f.Loc) is not null")) {
                 while (rs.next()) {
@@ -102,6 +104,11 @@ public final class CardDb {
                     else if (!primary && rs.getInt(4) == 0 && (faces == null || faces.isBlank())) alternateTitles.put(grp, rs.getInt(16) != 0 ? rs.getInt(16) : title);
                     // a fallback row seen first must never win over a preferred one (Endurance: non-primary MH3 92050 vs primary SPG 91168)
                     if (good) {
+                        String set = rs.getString(13);
+                        if (set != null && !set.isBlank()) {
+                            draftPrintings.merge(new DraftKey(name, set, null), grp, Math::max);
+                            draftPrintings.merge(new DraftKey(name, set, collector(rs.getString(17))), grp, Math::max);
+                        }
                         if (preferredName.add(name)) grpByName.put(name, grp);
                         else grpByName.merge(name, grp, Math::max);
                     } else grpByName.putIfAbsent(name, grp);
@@ -236,6 +243,25 @@ public final class CardDb {
 
     /** Best GrpId for a card name (0 if the client has no such card). */
     public int grpId(String name) { return grpByName.getOrDefault(name, 0); }
+
+    private static String collector(String number) {
+        if (number == null) return null;
+        int start = 0;
+        while (start + 1 < number.length() && number.charAt(start) == '0') start++;
+        return number.substring(start);
+    }
+
+    /** Use the booster slot's edition (including bonus sheets), then fall back to the usual name lookup. */
+    public int draftGrpId(String name, String edition, String number) {
+        String set = "DOM".equals(edition) ? "DAR" : edition;
+        Integer exact = draftPrintings.get(new DraftKey(name, set, collector(number)));
+        if (exact != null) return exact;
+        return draftPrintings.getOrDefault(new DraftKey(name, set, null), grpId(name));
+    }
+
+    public int draftGrpId(forge.item.PaperCard card) {
+        return draftGrpId(card.getName(), card.getEdition(), card.getCollectorNumber());
+    }
 
     /** Localization id of the card's title (GameObjectInfo.name), 0 if unknown. */
     public int titleId(int grpId) { return titleByGrp.getOrDefault(grpId, 0); }

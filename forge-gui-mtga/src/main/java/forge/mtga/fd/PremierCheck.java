@@ -44,6 +44,7 @@ public final class PremierCheck {
         ProfileApi profile = new ProfileApi(new FileProfileStore(data), CosmeticCatalog.load(clientDir));
         PremierDrafts premier = new PremierDrafts(db, events, profile);
 
+        checkPrintings(events, premier, db, data);
         List<PremierDrafts.Spec> specs = premier.specs();
         check(specs.size() == 2, "two premier events: " + specs.stream().map(PremierDrafts.Spec::eventName).toList());
         JsonArray infos = premier.eventInfos();
@@ -52,6 +53,48 @@ public final class PremierCheck {
 
         System.out.println(failed == 0 ? "PREMIER CHECK OK" : "PREMIER CHECK FAILED (" + failed + ")");
         System.exit(failed == 0 ? 0 : 1);
+    }
+
+    private static void checkPrintings(DraftEvents events, PremierDrafts premier, CardDb db, File data) {
+        String name = "Thrill of Possibility";
+        var card = forge.StaticData.instance().getCommonCards().getCard(name, "ONE", "151");
+        int grp = premier.grp(card);
+        check(grp == 83851 && db.draftGrpId(name, "ONE", "missing") == grp, "ONE printing in premier and same-set fallback");
+        check(db.draftGrpId("Opt", "DOM", "060") == 67224, "Dominaria alias and padded collector number");
+        check(db.draftGrpId("Plains", "ONE", "262") == 83972 && db.draftGrpId("Plains", "ONE", "267") == 83967,
+                "collector numbers distinguish basic lands");
+        check(db.draftGrpId(name, "unknown", "151") == db.grpId(name), "missing edition uses normal printing");
+        check(events.catalog().stream().anyMatch(s -> s.code().equals("ONE") && s.grpIds().contains(grp)),
+                "event catalog includes ONE printing");
+
+        var one = new java.util.HashSet<Integer>();
+        for (CardDb.Printing p : db.printings()) if ("ONE".equals(p.expansion())) one.add(p.grpId());
+        String event = "QuickDraft_ONE";
+        JsonObject req = obj("EventName", event);
+        events.join(req);
+        events.startDraft(req);
+        JsonObject reply = (JsonObject) events.draftStatus(req);
+        JsonArray expected = new JsonArray();
+        boolean complete = false;
+        while (expected.size() <= 45) {
+            JsonObject payload = JsonParser.parseString(reply.get("Payload").getAsString()).getAsJsonObject();
+            if (!"Success".equals(payload.get("Result").getAsString())) break;
+            JsonArray picked = payload.getAsJsonArray("PickedCards");
+            if (picked.size() != expected.size()) throw new AssertionError("wrong pick count");
+            for (int i = 0; i < picked.size(); i++) {
+                if (picked.get(i).getAsInt() != expected.get(i).getAsInt()) throw new AssertionError("printing changed at pick " + i);
+            }
+            if ("Completed".equals(payload.get("DraftStatus").getAsString())) { complete = true; break; }
+            JsonArray pack = payload.getAsJsonArray("DraftPack");
+            for (JsonElement id : pack) if (!one.contains(id.getAsInt()))
+                throw new AssertionError("foreign printing in ONE pack: " + id);
+            int pick = pack.get(0).getAsInt();
+            expected.add(pick);
+            reply = (JsonObject) events.draftPick(obj("EventName", event, "CardIds", ids(pick)));
+        }
+        check(complete && expected.size() == 45, "complete ONE quick draft with set-correct packs");
+        check(expected.equals(new DraftEvents(db, data).course(event).getAsJsonArray("CardPool")),
+                "saved pool retains each picked printing");
     }
 
     private static void run(PremierDrafts premier, DraftEvents events, CardDb db, PremierDrafts.Spec spec) throws Exception {

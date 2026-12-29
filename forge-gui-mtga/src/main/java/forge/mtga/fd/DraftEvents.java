@@ -120,7 +120,7 @@ final class DraftEvents {
             for (CardEdition.EditionEntry c : e.getAllCardsInSet()) {
                 if (c.rarity() == forge.card.CardRarity.BasicLand) continue;
                 cards++;
-                int g = db.grpId(c.name());
+                int g = db.draftGrpId(c.name(), e.getCode(), c.collectorNumber());
                 if (g != 0) { mapped++; grps.add(g); }
             }
             if (cards >= 60 && mapped >= cards * min) out.add(new SetInfo(e.getCode(), e.getName(), e.getDate(), cards, mapped, new ArrayList<>(grps)));
@@ -480,6 +480,14 @@ final class DraftEvents {
                 if (pod == null) return null;
                 Draft d = new Draft(pod, db);
                 d.advance();
+                if ("ONE".equals(set.code()) && "draftprint".equals(System.getProperty("mtga.rig")) && d.pack != null) {
+                    // Exercise the reprint that otherwise defaults to MAR in a real client pack.
+                    PaperCard card = StaticData.instance().getCommonCards().getCard("Thrill of Possibility", "ONE", "151");
+                    int existing = d.pack.indexOf(card);
+                    if (existing < 0) d.pack.set(0, card);
+                    else java.util.Collections.swap(d.pack, 0, existing);
+                    System.out.println("[mtga] draftprint first slot " + d.visiblePack().get(0));
+                }
                 return d;
             } catch (Exception e) {
                 System.out.println("[mtga] FD quick draft " + set.code() + " failed: " + e);
@@ -505,7 +513,7 @@ final class DraftEvents {
 
         private List<PaperCard> visible(DraftPack p) {
             List<PaperCard> out = new ArrayList<>();
-            for (PaperCard c : p) if (db.grpId(c.getName()) != 0) out.add(c);
+            for (PaperCard c : p) if (db.draftGrpId(c) != 0) out.add(c);
             return out;
         }
 
@@ -517,14 +525,14 @@ final class DraftEvents {
 
         List<Integer> visiblePack() {
             List<Integer> out = new ArrayList<>();
-            if (pack != null) for (PaperCard c : visible(pack)) out.add(db.grpId(c.getName()));
+            if (pack != null) for (PaperCard c : visible(pack)) out.add(db.draftGrpId(c));
             return out;
         }
 
         List<Integer> pickedGrpIds() {
             List<Integer> out = new ArrayList<>();
             for (PaperCard c : picks) {
-                int g = db.grpId(c.getName());
+                int g = db.draftGrpId(c);
                 if (g != 0) out.add(g);
             }
             return out;
@@ -533,7 +541,7 @@ final class DraftEvents {
         boolean pick(int grpId) {
             if (done || pack == null) return false;
             PaperCard chosen = null;
-            for (PaperCard c : visible(pack)) if (db.grpId(c.getName()) == grpId) { chosen = c; break; }
+            for (PaperCard c : visible(pack)) if (db.draftGrpId(c) == grpId) { chosen = c; break; }
             if (chosen == null) return false;
             picks.add(chosen);
             pod.setChoice(chosen, forge.deck.DeckSection.Main);
