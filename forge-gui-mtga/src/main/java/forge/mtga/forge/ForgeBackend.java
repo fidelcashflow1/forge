@@ -494,6 +494,9 @@ public final class ForgeBackend implements GameBackend {
         // The held annotations go out with the next diff (deaths, next step or the next request).
         // The deaths that follow (and life changes, counters...) belong to the same frame; mass moves out of the graveyard
         // or into exile during a resolving effect ("exile all graveyards") are one diff too, not one per card.
+        // Forge removes and reapplies continuous effects while its view tracker is frozen.
+        // A stats notification here can show a Construct at every intermediate power.
+        if (ev instanceof forge.game.event.GameEventCardStatsChanged && game.getTracker().isFrozen()) return;
         if (sync.holdForBatch(ev)) return;
         if (Boolean.getBoolean("mtga.debugEv")) System.out.println("[mtga] DEBUG event " + ev.getClass().getSimpleName() + " resolving=" + game.getStack().isResolving());
         if (ev instanceof forge.game.event.GameEventSpellAbilityCast && !game.getStack().isEmpty()) {
@@ -767,6 +770,16 @@ public final class ForgeBackend implements GameBackend {
         boolean keep = r.getMulliganResp().getDecision() == MulliganOption.MulliganOption_AcceptHand;
         System.out.println("[mtga] mulligan decision keep=" + keep + " (mulligans so far " + mulligans + ")");
         if (!keep) {
+            // The opening overlay offers only Keep and Mulligan. Check Powder before counting a mulligan.
+            Card powder = human.getCardsIn(ZoneType.Hand).stream().filter(c -> c.getName().equals("Serum Powder")).findFirst().orElse(null);
+            if (powder != null && askOptional(powder, PROMPT_FORGE_TEXT,
+                    List.of(textParam("Text", "Use Serum Powder to exile your hand and draw that many cards instead?")), "Serum Powder")) {
+                batching = true;
+                CardCollection hand = new CardCollection(human.getCardsIn(ZoneType.Hand));
+                game.getAction().exile(hand, null, null);
+                human.drawCards(hand.size());
+                return askMulligan(toBottom);
+            }
             batching = true;
             mulligans++;
             sync.setMulliganCount(human, mulligans);
@@ -1334,6 +1347,56 @@ public final class ForgeBackend implements GameBackend {
                 p.getZone(ZoneType.Library).add(c, 0);
                 System.out.println("[mtga] rig: Lightning Bolt on top of the library, instance " + iid(c));
             }
+            return;
+        }
+        if ("morophon".equals(rig)) {
+            rigAdd(p, "Morophon, the Boundless", ZoneType.Hand, 0);
+            return;
+        }
+        if ("morphundo".equals(rig)) {
+            for (int i = 0; i < 3; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
+            rigAdd(p, "Brine Elemental", ZoneType.Hand, 0);
+            return;
+        }
+        if ("sozin".equals(rig)) {
+            for (int i = 0; i < 4; i++) rigAdd(p, "Mountain", ZoneType.Battlefield, 0);
+            Card saga = rigAdd(p, "The Rise of Sozin", ZoneType.Battlefield, 0);
+            saga.changeCardState("Transform", null, null);
+            saga.setSickness(false);
+            game.getTriggerHandler().resetActiveTriggers();
+            rigAdd(opponent, "Grizzly Bears", ZoneType.Graveyard, 0);
+            return;
+        }
+        if ("construct".equals(rig)) {
+            for (int i = 0; i < 3; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
+            rigAdd(p, "Darksteel Relic", ZoneType.Battlefield, 0);
+            rigAdd(p, "Urza's Saga", ZoneType.Hand, 0);
+            return;
+        }
+        if ("choices".equals(rig)) {
+            for (int i = 0; i < 7; i++) rigAdd(p, "Forest", ZoneType.Battlefield, 0);
+            rigAdd(p, "Swamp", ZoneType.Battlefield, 0);
+            rigAdd(p, "Tireless Provisioner", ZoneType.Battlefield, 0);
+            rigAdd(p, "Grizzly Bears", ZoneType.Battlefield, 0);
+            rigAdd(opponent, "Savannah Lions", ZoneType.Battlefield, 0);
+            rigAdd(p, "Requiting Hex", ZoneType.Hand, 0);
+            rigAdd(p, "Den Protector", ZoneType.Hand, 0);
+            return;
+        }
+        if ("waterbend".equals(rig)) {
+            for (int i = 0; i < 5; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
+            rigAdd(p, "Katara, Bending Prodigy", ZoneType.Battlefield, 0);
+            rigAdd(p, "Grizzly Bears", ZoneType.Battlefield, 0);
+            return;
+        }
+        if ("angel".equals(rig)) {
+            for (int i = 0; i < 5; i++) rigAdd(p, "Island", ZoneType.Battlefield, 0);
+            rigAdd(p, "Illusory Angel", ZoneType.Hand, 0);
+            rigAdd(p, "Ornithopter", ZoneType.Hand, 0);
+            return;
+        }
+        if ("powder".equals(rig)) {
+            rigAdd(p, "Serum Powder", ZoneType.Hand, 0);
             return;
         }
         if ("duress".equals(rig)) {      // Duress + a Swamp; the AI holds Hill Giant, Lightning Bolt and Shock besides its lands: the revealed hand stays known while
@@ -2584,7 +2647,8 @@ public final class ForgeBackend implements GameBackend {
         }
         for (Card c : candidates) {
             for (SpellAbility sa : c.getAllPossibleAbilities(me, true)) {
-                if (!sa.isManaAbility()) playable.add(sa);
+                // Forge checks CantBeCast separately during human payment. Our payment goes through the AI path.
+                if (!sa.isManaAbility() && (!sa.isSpell() || sa.checkRestrictions(me))) playable.add(sa);
             }
         }
         offered.clear();
@@ -2594,7 +2658,10 @@ public final class ForgeBackend implements GameBackend {
         List<Action> fromOtherZones = new ArrayList<>();
         for (SpellAbility sa : playable) {
             Card host = sa.getHostCard();
-            boolean canAfford = sa.isLandAbility() || affordable(sa, me);
+            // ComputerUtilMana disables waterbend in human previews. Compute the maximum
+            // contribution without prompting, then test the remaining mana normally.
+            boolean waterbend = sa.getPayCosts() != null && sa.getPayCosts().getMaxWaterbend() != null;
+            boolean canAfford = sa.isLandAbility() || affordable(waterbend ? withReducedCost(sa, me) : sa, me);
             // "Equip—Pay {3} or discard a card" (AlternateCost$): offered when either cost can be paid; without the mana, the action
             // shows the other cost (the client treats a costed action with no auto-tap solution as unaffordable)
             SpellAbility shownCost = sa;
@@ -2772,6 +2839,22 @@ public final class ForgeBackend implements GameBackend {
             if (sa != null) {
                 pendingTaps = offeredTaps.get(a.getInstanceId() + ":" + a.getActionType() + ":" + a.getAbilityGrpId());
                 pendingTapColors = offeredTapColors.get(a.getInstanceId() + ":" + a.getActionType() + ":" + a.getAbilityGrpId());
+                if (sa.isSpell() && (sa.isBasicSpell() || sa.isCastFaceDown())) {
+                    for (SpellAbility other : playable) {
+                        if (other.getHostCard() != sa.getHostCard() || !other.isSpell()
+                                || !(sa.isBasicSpell() && other.isCastFaceDown() || sa.isCastFaceDown() && other.isBasicSpell())
+                                || !affordable(other, me)) continue;
+                        SpellAbility down = sa.isCastFaceDown() ? sa : other;
+                        SpellAbility normal = sa.isCastFaceDown() ? other : sa;
+                        int choice = askTextChoice(sa.getHostCard(), List.of("Cast normally " + normal.getPayCosts().toSimpleString(),
+                                "Cast face down " + down.getPayCosts().toSimpleString()), "Choose how to cast " + sa.getHostCard().getName());
+                        if (choice < 0) return askPriority(me);
+                        sa = choice == 1 ? down : normal;
+                        pendingTaps = null;
+                        pendingTapColors = null;
+                        break;
+                    }
+                }
                 return List.of(sa);
             }
             System.out.println("[mtga] client chose an action we did not offer: " + a);
@@ -4206,6 +4289,7 @@ public final class ForgeBackend implements GameBackend {
             if (orig == null || orig.isNoCost()) return sa;
             sa.setActivatingPlayer(me);
             forge.game.mana.ManaCostBeingPaid p = new forge.game.mana.ManaCostBeingPaid(orig);
+            if (sa.getPayCosts().getMaxWaterbend() != null) sa.setMaxWaterbend(sa.getPayCosts());
             forge.game.cost.CostAdjustment.adjust(p, sa, me, new forge.game.card.CardCollection(), true, false);
             forge.card.mana.ManaCost reduced = costOf(p);
             if (reduced.getCMC() == orig.getCMC()) return sa;      // unchanged (the shard order of a rebuilt cost may differ)
@@ -4335,6 +4419,14 @@ public final class ForgeBackend implements GameBackend {
 
         private List<Card> valid(Iterable<Card> from, String type) {
             return new ArrayList<>(forge.game.card.CardLists.getValidCards(new CardCollection(from), type.split(";"), player, source, ability));
+        }
+
+        @Override
+        public forge.game.cost.PaymentDecision visit(forge.game.cost.CostBlight cost) {
+            List<Card> options = valid(player.getCardsIn(ZoneType.Battlefield), cost.getType());
+            options.removeIf(forge.game.card.CardPredicates.canReceiveCounters(cost.getCounter()).negate());
+            forge.game.cost.PaymentDecision pick = ask(options, 1, 0);
+            return pick != null ? pick : super.visit(cost);
         }
 
         @Override
@@ -4517,10 +4609,53 @@ public final class ForgeBackend implements GameBackend {
         }
 
         @Override
+        public void playSpellAbilityNoStack(SpellAbility effect, boolean setupTargets) {
+            // The cost of a resolving trigger (Fire Lord Sozin) bypasses castChosen.
+            if (live() && !effect.isCopied() && effect.getPayCosts() != null && effect.costHasManaX() && effect.getXManaCostPaid() == null) {
+                int max = Math.max(0, forge.ai.ComputerUtilMana.determineLeftoverMana(effect, player, true));
+                effect.setXManaCostPaid(askNumber(effect.getHostCard(), 0, max));
+            }
+            super.playSpellAbilityNoStack(effect, setupTargets);
+        }
+
+        private SpellAbility payingWaterbend;
+
+        @Override
+        public Map<Card, forge.card.mana.ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa,
+                forge.card.mana.ManaCost mana, CardCollectionView available, boolean artifacts, boolean creatures, Integer limit) {
+            if (!live() || !artifacts || !creatures || limit == null)
+                return super.chooseCardsForConvokeOrImprovise(sa, mana, available, artifacts, creatures, limit);
+            int max = Math.min(available.size(), Math.min(limit, mana.getGenericCost()));
+            if (max <= 0) return Map.of();
+            List<Card> cards = new ArrayList<>(available);
+            // Preview only: never ask while constructing the action list.
+            int min = 0;
+            if (payingWaterbend == sa) {
+                forge.game.mana.ManaCostBeingPaid remaining = new forge.game.mana.ManaCostBeingPaid(mana);
+                while (min < max && !forge.ai.ComputerUtilMana.canPayManaCost(remaining, sa, player, false)) {
+                    remaining.decreaseShard(forge.card.mana.ManaCostShard.GENERIC, 1);
+                    min++;
+                }
+            }
+            Iterable<Card> picked = payingWaterbend == sa
+                    ? askSelectCards(cards, min, max, com.wizards.mtga.gre.SelectionContext.SelectionContext_Resolution, 0, null, sa.getHostCard())
+                    : cards.subList(0, max);
+            Map<Card, forge.card.mana.ManaCostShard> result = new java.util.LinkedHashMap<>();
+            for (Card c : picked) result.put(c, forge.card.mana.ManaCostShard.GENERIC);
+            return result;
+        }
+
+        @Override
         public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana, SpellAbility sa,
                                    String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
-            if (!settings.manualMana()) return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
-            return forge.game.player.PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, player, prompt, matrix, effect);
+            SpellAbility previous = payingWaterbend;
+            payingWaterbend = sa;
+            try {
+                if (!settings.manualMana()) return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+                return forge.game.player.PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, player, prompt, matrix, effect);
+            } finally {
+                payingWaterbend = previous;
+            }
         }
 
         @Override
@@ -4560,6 +4695,9 @@ public final class ForgeBackend implements GameBackend {
         @Override
         public boolean playChosenSpellAbility(SpellAbility sa) {
             if (sa.isLandAbility() || !live()) return playChosen(sa);
+            // moveToStack rebinds the spell's host. A morph ability lives on the original
+            // hand card and must remain bound there when the player undoes payment.
+            if (sa.isCastFaceDown()) sa = sa.copy();
             castPoint = undoPoint();
             try {
                 return playChosen(sa);
@@ -4615,7 +4753,8 @@ public final class ForgeBackend implements GameBackend {
                     pendingTapColors = null;
                 }
             }
-            List<SpellAbility> taps = pendingTaps;
+            // Waterbend chooses its contributors before any mana source is tapped.
+            List<SpellAbility> taps = sa.getPayCosts() != null && sa.getPayCosts().getMaxWaterbend() != null ? null : pendingTaps;
             Map<SpellAbility, String> tapColors = pendingTapColors == null ? Map.of() : pendingTapColors;
             pendingTaps = null;
             pendingTapColors = null;
@@ -4664,6 +4803,14 @@ public final class ForgeBackend implements GameBackend {
             // Forge's failure path (ComputerUtil "AI failed to play") leaves a spell cast from hand lying in the stack
             // zone without a stack item, which froze the game: put it back where it was cast from.
             if (!played && castFrom != null && castFrom != ZoneType.Stack) {
+                if (sa.isCastFaceDown() && castFrom == ZoneType.Hand) {
+                    Card returned = game.getCardState(castHost);
+                    if (returned != null && returned.isFaceDown()) {
+                        returned.setFaceDown(false);
+                        returned.setState(CardStateName.Original, true);
+                        returned.updateStateForView();
+                    }
+                }
                 Card now = game.getCardState(castHost);
                 if (now != null && now.isInZone(ZoneType.Stack) && game.getStack().getInstanceMatchingSpellAbilityID(sa) == null) {
                     System.out.println("[mtga] cast of " + now + " was not completed (cancelled or not paid): returning it to " + castFrom);
@@ -4894,6 +5041,8 @@ public final class ForgeBackend implements GameBackend {
             if (!live() || wrapper.isMandatory()) return super.confirmTrigger(wrapper);
             SpellAbility sa = wrapper.getWrappedAbility();
             String q = sa.getStackDescription();
+            if (sa.getPayCosts() != null && sa.costHasManaX() && sa.getXManaCostPaid() == null)
+                q = "Pay " + sa.getPayCosts().toSimpleString() + " for " + sa.getHostCard().getName() + "?";
             int prompt = promptFor(q);
             // no client prompt for the trigger's wording: a question with prompt 0 shows up blank, so show Forge's text
             if (prompt == 0 && q != null && !q.isBlank()) return askOptional(sa.getHostCard(), PROMPT_FORGE_TEXT, List.of(textParam("Text", q.trim())), "trigger " + q);
@@ -4905,6 +5054,15 @@ public final class ForgeBackend implements GameBackend {
             if (!live() || allowRepeat) return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
             List<AbilitySub> chosen = askModes(sa, possible, min, num);
             return chosen == null ? super.chooseModeForAbility(sa, possible, min, num, allowRepeat) : chosen;
+        }
+
+        @Override
+        public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title, int num, Map<String, Object> params) {
+            if (live() && sa != null && sa.getApi() == forge.game.ability.ApiType.GenericChoice && num == 1 && spells.size() > 1) {
+                int pick = askTextChoice(sa.getHostCard(), spells.stream().map(SpellAbility::getDescription).toList(), title);
+                if (pick >= 0) return List.of(spells.get(pick));
+            }
+            return super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params);
         }
 
         @Override

@@ -121,6 +121,8 @@ public final class SelfPlay {
             ClientToGREMessage.Builder connect = ClientToGREMessage.newBuilder().setType(ClientMessageType.ClientMessageType_ConnectReq);
             connect.getConnectReqBuilder().getDefaultSettingsBuilder();
             // -Dselfplay.fullcontrol=true: the client's Full Control toggle -> manual mana payment (PayCostsReq)
+            if ("morphundo".equals(System.getProperty("mtga.rig")))
+                connect.getConnectReqBuilder().getDefaultSettingsBuilder().setManaSelectionType(com.wizards.mtga.gre.ManaSelectionType.ManaSelectionType_Manual);
             if (Boolean.getBoolean("selfplay.fullcontrol")) {
                 connect.getConnectReqBuilder().getDefaultSettingsBuilder().setAutoPassOption(AutoPassOption.AutoPassOption_FullControl);
             }
@@ -220,6 +222,21 @@ public final class SelfPlay {
             if (rig.equals("chimes")) {      // "a player of your choice": the players offered in a selection
                 System.out.println("  chimes rig: player choices asked " + PLAYER_CHOICES.get() + (PLAYER_CHOICES.get() > 0 ? "" : "  (WRONG)"));
                 if (PLAYER_CHOICES.get() == 0) failed++;
+            }
+            if (rig.equals("morphundo") && !(fc.morphUndone && fc.morphRecast && fc.morphVisible)
+                    || rig.equals("sozin") && !fc.sozinX || rig.equals("construct") && !fc.constructSeen) {
+                System.out.println("Missing rig results: undo=" + fc.morphUndone + " recast=" + fc.morphRecast
+                        + " sozin=" + fc.sozinX + " construct=" + fc.constructSeen);
+                failed++;
+            }
+            if (rig.equals("choices") && !(fc.foodChoice && fc.morphChoice && fc.blightChoice)
+                    || rig.equals("powder") && !fc.powderRedraw
+                    || rig.equals("waterbend") && !fc.waterbendChoice
+                    || rig.equals("angel") && !(fc.angelBlocked && fc.angelOffered)) {
+                System.out.println("Missing rig decisions: food=" + fc.foodChoice + " morph=" + fc.morphChoice
+                        + " blight=" + fc.blightChoice + " powder=" + fc.powderRedraw + " waterbend=" + fc.waterbendChoice
+                        + " angel blocked=" + fc.angelBlocked + " angel offered=" + fc.angelOffered);
+                failed++;
             }
             if (rig.equals("flunkies")) {      // Mogg Flunkies alone: warned, refused with it still selected, and taking it back ended the declaration
                 boolean ok = ALONE_WARNED.get() > 0 && ALONE_RESELECTED.get() > 0 && ALONE_FINISHED.get() > 0;
@@ -925,7 +942,42 @@ public final class SelfPlay {
 
         private static ClientToGREMessage.Builder msg(ClientMessageType t) { return ClientToGREMessage.newBuilder().setType(t); }
 
+        private int morphTurn;
+        private boolean morphUndone, morphRecast, morphVisible, sozinX, constructSeen;
+        private boolean foodChoice, morphChoice, blightChoice, powderRequested, powderRedraw, waterbendChoice, angelBlocked, angelOffered;
+
         private Action preferred(List<Action> acts) {
+            if ("morphundo".equals(System.getProperty("mtga.rig"))) {
+                for (Action a : acts) if (a.getActionType() == ActionType.ActionType_Cast && String.valueOf(debugName(a.getInstanceId())).startsWith("Brine Elemental")) {
+                    if (morphUndone && turnNo == morphTurn) morphRecast = true;
+                    return a;
+                }
+            }
+            if ("construct".equals(System.getProperty("mtga.rig"))) {
+                for (Action a : acts) if ((a.getActionType() == ActionType.ActionType_Play || a.getActionType() == ActionType.ActionType_Activate)
+                        && String.valueOf(debugName(a.getInstanceId())).startsWith("Urza")) return a;
+            }
+            if ("angel".equals(System.getProperty("mtga.rig"))) {
+                Action zero = null, angel = null;
+                for (Action a : acts) if (a.getActionType() == ActionType.ActionType_Cast) {
+                    String name = String.valueOf(debugName(a.getInstanceId()));
+                    if (name.startsWith("Ornithopter")) zero = a;
+                    if (name.startsWith("Illusory Angel")) angel = a;
+                }
+                if (zero != null) {
+                    if (angel != null) problem("Illusory Angel offered as first spell");
+                    angelBlocked = true;
+                    return zero;
+                }
+                if (angel != null) { angelOffered = true; return angel; }
+            }
+            if ("waterbend".equals(System.getProperty("mtga.rig")) && !waterbendChoice) {
+                for (Action a : acts) if (a.getActionType() == ActionType.ActionType_Activate && String.valueOf(debugName(a.getInstanceId())).startsWith("Katara")) return a;
+            }
+            if ("choices".equals(System.getProperty("mtga.rig"))) {
+                for (String n : List.of("Requiting Hex", "Den Protector"))
+                    for (Action a : acts) if (a.getActionType() == ActionType.ActionType_Cast && String.valueOf(debugName(a.getInstanceId())).startsWith(n)) return a;
+            }
             if ("mutate".equals(System.getProperty("mtga.rig"))) {      // rig mutate: cast the mutate cards for their mutate cost (no dice here: preferred() is asked twice per decision)
                 for (Action a : acts) {
                     String n = String.valueOf(debugName(a.getInstanceId()));
@@ -1086,6 +1138,13 @@ public final class SelfPlay {
                 System.out.println(t);
             }
             // -Dselfplay.undo=true: press Undo on a third of the requests that offer it (mana taps, casts in progress)
+            if ("morphundo".equals(System.getProperty("mtga.rig")) && !morphUndone && g.getAllowUndo()
+                    && g.getType() == GREMessageType.GREMessageType_PayCostsReq) {
+                morphUndone = true;
+                morphTurn = turnNo;
+                reply(msg(ClientMessageType.ClientMessageType_UndoReq));
+                return;
+            }
             if (g.getAllowUndo() && Boolean.getBoolean("selfplay.undo") && rnd.nextInt(3) == 0) {
                 requests++;
                 UNDOS.merge(g.getType().name().replace("GREMessageType_", ""), 1, Integer::sum);
@@ -1107,11 +1166,17 @@ public final class SelfPlay {
                 case GREMessageType_MulliganReq -> {
                     requests++;
                     boolean mull = mulligans < 2 && rnd.nextInt(3) == 0 && !"sami".equals(System.getProperty("mtga.rig")) && !"mill".equals(System.getProperty("mtga.rig")) && !"room".equals(System.getProperty("mtga.rig")) && !"arrow".equals(System.getProperty("mtga.rig")) && !"phasing".equals(System.getProperty("mtga.rig")) && !"addcost".equals(System.getProperty("mtga.rig")) && !"sprawl".equals(System.getProperty("mtga.rig")) && !"reduce".equals(System.getProperty("mtga.rig")) && !"station".equals(System.getProperty("mtga.rig")) && !"reflect".equals(System.getProperty("mtga.rig"))
-                            && !java.util.Set.of("flail", "butcher", "gemstone", "wish", "xanathar", "coverup", "mdfc", "bo3pips", "xantcha", "chimes", "exert", "charm", "pandemonium", "minusx", "conjure", "xtargets", "theend", "rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies").contains(String.valueOf(System.getProperty("mtga.rig")));      // a rig keeps its hand: a mulligan would shuffle the rigged cards away
-                    if (mull) mulligans++;
+                            && !java.util.Set.of("flail", "butcher", "gemstone", "wish", "xanathar", "coverup", "mdfc", "bo3pips", "xantcha", "chimes", "exert", "charm", "pandemonium", "minusx", "conjure", "xtargets", "theend", "rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies", "angel", "powder", "choices", "waterbend", "sozin", "construct", "morphundo").contains(String.valueOf(System.getProperty("mtga.rig")));      // a rig keeps its hand: a mulligan would shuffle the rigged cards away
+                    boolean powder = "powder".equals(System.getProperty("mtga.rig"));
+                    if (powder) {
+                        mull = !powderRequested;
+                        if (powderRequested) powderRedraw = zone(29).getObjectInstanceIdsCount() > 0 && g.getMulliganReq().getMulliganCount() == 0;
+                        powderRequested = true;
+                    }
+                    if (mull && !powder) mulligans++;
                     // rigs (-Dmtga.rig) replace the opening hand on purpose
                     if (zone(32).getObjectInstanceIdsCount() != 7 && System.getProperty("mtga.rig") == null) problem("mulligan offered with hand of " + zone(32).getObjectInstanceIdsCount());
-                    if (g.getMulliganReq().getMulliganCount() != mulligans - (mull ? 1 : 0)) problem("MulliganReq.mulliganCount mismatch");
+                    if (!powder && g.getMulliganReq().getMulliganCount() != mulligans - (mull ? 1 : 0)) problem("MulliganReq.mulliganCount mismatch");
                     if (holdMulligan) { mulligans--; heldQuestionSeen = true; break; }
                     ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_MulliganResp);
                     r.getMulliganRespBuilder().setDecision(mull ? MulliganOption.MulliganOption_Mulligan : MulliganOption.MulliganOption_AcceptHand);
@@ -1313,7 +1378,7 @@ public final class SelfPlay {
                         reply(r);
                         break;
                     }
-                    CastingTimeOptionReq pick = opts.get(rnd.nextInt(opts.size()));
+                    CastingTimeOptionReq pick = opts.get("choices".equals(System.getProperty("mtga.rig")) ? 0 : rnd.nextInt(opts.size()));
                     ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_CastingTimeOptionsResp);
                     r.getCastingTimeOptionsRespBuilder().getCastingTimeOptionRespBuilder().setCtoId(pick.getCtoId())
                             .setCastingTimeOptionType(pick.getCastingTimeOptionType());
@@ -1335,12 +1400,18 @@ public final class SelfPlay {
                             && objs.get(oam.getSourceId()) != null && objs.get(oam.getSourceId()).getGrpId() == TITLE_DB.grpId("Gemstone Caverns");
                     if (gemstone) GEMSTONE_ASKED.incrementAndGet();
                     ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_OptionalActionResp);
-                    r.getOptionalRespBuilder().setResponse(gemstone || rnd.nextBoolean() ? OptionResponse.OptionResponse_Allow_Yes : OptionResponse.OptionResponse_Cancel_No);
+                    r.getOptionalRespBuilder().setResponse(gemstone || powderRequested || "sozin".equals(System.getProperty("mtga.rig")) || rnd.nextBoolean() ? OptionResponse.OptionResponse_Allow_Yes : OptionResponse.OptionResponse_Cancel_No);
                     reply(r);
                 }
                 case GREMessageType_SelectNReq -> {
                     requests++;
                     SelectNReq sn = g.getSelectNReq();
+                    String sourceName = String.valueOf(debugName(sn.getSourceId()));
+                    if (sn.getIdsCount() == 2 && sn.getIdType() == com.wizards.mtga.gre.IdType.IdType_PromptParameterIndex) {
+                        if (sourceName.startsWith("Tireless Provisioner")) foodChoice = true;
+                        if (sourceName.startsWith("Den Protector")) morphChoice = true;
+                    }
+                    if (sourceName.startsWith("Katara") && sn.getIdsCount() == 2 && sn.getMaxSel() == 2 && sn.getMinSel() == 1) waterbendChoice = true;
                     if (sn.getOptionContext() == com.wizards.mtga.gre.OptionContext.OptionContext_Stacking) {      // order simultaneous triggers: all of them, shuffled
                         if (!g.hasPrompt() || sn.getMinSel() != sn.getIdsCount()) problem("trigger order request without prompt / not all ids");
                         for (int id : sn.getIdsList()) if (objs.get(id) == null || objs.get(id).getType() != GameObjectType.GameObjectType_Ability) problem("trigger order id is not an ability in state");
@@ -1437,6 +1508,7 @@ public final class SelfPlay {
                 case GREMessageType_NumericInputReq -> {
                     requests++;
                     NumericInputReq ni = g.getNumericInputReq();
+                    if ("sozin".equals(System.getProperty("mtga.rig")) && ni.getMaxValue() >= 2) sozinX = true;
                     if ("xtargets".equals(System.getProperty("mtga.rig")) && String.valueOf(debugName(ni.getSourceId())).startsWith("Indomitable")) {
                         XTARGETS_MAX.accumulateAndGet((int) ni.getMaxValue(), Math::max);
                     }
@@ -1474,6 +1546,7 @@ public final class SelfPlay {
                     requests++;
                     if (g.getPayCostsReq().hasEffectCostReq()) {      // non-mana cost choice (ninjutsu return, sacrifice...)
                         SelectNReq sel = g.getPayCostsReq().getEffectCostReq().getCostSelection();
+                        if (String.valueOf(debugName(sel.getSourceId())).startsWith("Requiting Hex") && sel.getIdsCount() >= 2 && sel.getMinSel() == 1) blightChoice = true;
                         if (sel.getIdsCount() < sel.getMinSel()) problem("cost selection with fewer options than required");
                         if (String.valueOf(debugName(sel.getSourceId())).contains("Kill-Ship")) {      // rig station: the three creatures are offered, not one picked for the player
                             if (sel.getIdsCount() == 3 && sel.getMinSel() == 1 && sel.getMaxSel() == 1) stationAsked = true;
@@ -1754,10 +1827,27 @@ public final class SelfPlay {
             if ("tablet".equals(System.getProperty("mtga.rig"))) {      // a milled card listed with an action in the state: the client keeps it by the hand
                 for (com.wizards.mtga.gre.ActionInfo ai : gs.getActionsList()) countGraveyardAction(ai.getAction());
             }
-            if ("duress".equals(System.getProperty("mtga.rig"))) {      // known cards of the AI's hand (RevealedCard objects in its hand zone): one Duress, so the count
-                                                                         // only goes down after it (cards leave); a rise means a card drawn later was shown
-                int known = 0;
-                for (GameObjectInfo o : objs.values()) if (o.getType() == GameObjectType.GameObjectType_RevealedCard && o.getZoneId() == 42) known++;
+            if ("construct".equals(System.getProperty("mtga.rig"))) {
+                // Only the Constructs have power in this rig. Arena receives tokens as Card objects.
+                for (GameObjectInfo o : objs.values()) if (o.getZoneId() == 28 && o.hasPower()) {
+                    if (o.getPower().getValue() >= 2) constructSeen = true;
+                    else problem("Construct published below its artifact count");
+                }
+            }
+            if ("morphundo".equals(System.getProperty("mtga.rig"))) {
+                for (GameObjectInfo o : objs.values()) if (o.getZoneId() == 28 && o.getIsFacedown()
+                        && o.getGrpId() == TITLE_DB.grpId("Brine Elemental") && o.getViewersList().contains(1)
+                        && o.getUniqueAbilitiesCount() > 0) morphVisible = true;
+            }
+            ZoneInfo opponentHand = zones.get(42);
+            int visibleHand = 0;
+            if (opponentHand != null) for (int id : opponentHand.getObjectInstanceIdsList()) {
+                GameObjectInfo card = objs.get(id);
+                if (card != null && card.getGrpId() != 0) visibleHand++;
+            }
+            if (visibleHand > 0) OPP_HAND_REVEALED.incrementAndGet();
+            if ("duress".equals(System.getProperty("mtga.rig"))) {
+                int known = visibleHand;
                 int prev = KNOWN_HAND_MAX.get();
                 if (duressPrev > 0 && known > duressPrev) {
                     KNOWN_HAND_GREW.incrementAndGet();
@@ -1776,12 +1866,9 @@ public final class SelfPlay {
                     KNOWN_HAND_GREW.incrementAndGet();
                     problem("duress rig: " + known + " known cards for an AI hand of " + held);
                 }
-                // the known cards themselves are shown face-up in the hand (so the client stamps nothing on the hidden ones), and only those
-                int faceUp = 0;
-                if (hand != null) for (int id : hand.getObjectInstanceIdsList()) { GameObjectInfo o = objs.get(id); if (o != null && o.getGrpId() != 0) faceUp++; }
-                if (faceUp != known) {
-                    KNOWN_HAND_GREW.incrementAndGet();
-                    problem("duress rig: " + faceUp + " face-up cards in the AI's hand, " + known + " known");
+                for (GameObjectInfo o : objs.values()) {
+                    if (o.getType() == GameObjectType.GameObjectType_RevealedCard && o.getZoneId() == 42)
+                        problem("duress rig: duplicate hand reveal can cover a hidden draw");
                 }
             }
             if ("foretell".equals(System.getProperty("mtga.rig"))) {      // a foretold card listed with a cast in the state (the client keeps it by the hand)
@@ -1837,7 +1924,7 @@ public final class SelfPlay {
             for (GameObjectInfo o : objs.values()) {
                 if (o.getType() == GameObjectType.GameObjectType_RevealedCard) {
                     revealedGrp.add(o.getGrpId());
-                    if (o.getZoneId() == 42) OPP_HAND_REVEALED.incrementAndGet();      // a card of the opponent's hand shown face-up
+
                 }
                 else if (o.getZoneId() == 28 && !seen.containsKey(o.getInstanceId())) MUTATION_CHILDREN.incrementAndGet();      // a mutated permanent's other cards: battlefield objects the zone does not list, tied to it by a LayeredEffect
                 else if (!seen.containsKey(o.getInstanceId())) problem("object not listed by any zone (" + o.getType() + ")");

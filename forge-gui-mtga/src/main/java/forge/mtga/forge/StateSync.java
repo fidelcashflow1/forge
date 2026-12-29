@@ -380,6 +380,8 @@ public final class StateSync {
     public int grpIdOf(Card c) {
         // a card exiled face down (foretold) is shown to its owner as itself; actions on it (cast for the foretell cost) name the same card
         if (c.isFaceDown() && c.isInZone(ZoneType.Exile)) return faceUpGrp(c);
+        if (c.isFaceDown() && (c.isInZone(ZoneType.Battlefield) || c.isInZone(ZoneType.Stack)) && c.getController() == human)
+            return faceUpGrp(c);
         // face-down permanents (morph, manifest, disguise, cloak) have no name in Forge: the client's own
         // "Face-Down Creature" (a 2/2 without abilities) stands for them
         if (c.isFaceDown()) {
@@ -601,19 +603,11 @@ public final class StateSync {
             s.objs.put(r.iid(), o.build());
             (zid == Z_REVEALED ? revealedMine : revealedTheirs).addObjectInstanceIds(r.iid());
         }
-        Set<Integer> stillKnown = new HashSet<>();
         for (Integer id : new ArrayList<>(knownCards)) {
             Card c = game.findById(id);
-            boolean topOfLibrary = c != null && keptRevealed(c);
-            boolean theirHand = c != null && c.isInZone(ZoneType.Hand) && seatOf(c.getOwner()) != HUMAN_SEAT;
-            if (!topOfLibrary && !theirHand) { knownCards.remove(id); continue; }
-            if (!theirHand) continue;
-            int iid = knownIid.computeIfAbsent(id, k -> { int n = fresh(); usedIids.add(n); return n; });
-            stillKnown.add(id);
-            s.objs.put(iid, objectInfo(s, c, iid, zoneId(ZoneType.Hand, seatOf(c.getOwner())), ZoneType.Exile, false).toBuilder()
-                    .setType(GameObjectType.GameObjectType_RevealedCard).setVisibility(Visibility.Visibility_Public).clearViewers().build());
+            if (c == null || !(keptRevealed(c) || c.isInZone(ZoneType.Hand) && seatOf(c.getOwner()) != HUMAN_SEAT))
+                knownCards.remove(id);
         }
-        knownIid.keySet().retainAll(stillKnown);
         s.zones.put(Z_REVEALED, revealedMine.build());
         // zones the client looks up unconditionally (LocalSideboard in library searches, OpponentRevealed, PhasedOut)
         s.zones.put(Z_REVEALED_OPP, revealedTheirs.build());
@@ -670,12 +664,9 @@ public final class StateSync {
     private final List<Revealed> revealedCards = new ArrayList<>();
     private final List<Integer> announceReveals = new ArrayList<>();      // iids whose CardRevealed annotation has not gone out yet
     private int revealSourceSeat;
-    // A revealed card stays known while it is in the opponent's hand (the client shows it face-up there: a RevealedCard object in the
-    // hand's zone, RevealedCardCreated/Deleted for the client) or on top of a library (the top object is shown to this client); it is
-    // forgotten when it goes anywhere else. The same card keeps its object while it stays; moving library -> hand makes the hand one.
+    // Persistent knowledge belongs to the actual card. A second hand reveal can be
+    // assigned to an unrelated hidden card by the client after a draw.
     private final Set<Integer> knownCards = new HashSet<>();
-    private final Map<Integer, Integer> knownIid = new HashMap<>();      // forge card id -> iid of its hand RevealedCard object
-    private final Set<Integer> createdReveals = new HashSet<>();      // hand RevealedCard objects whose RevealedCardCreated went out
 
     /** A revealed card on top of a library keeps showing its face to this client. */
     private boolean keptRevealed(Card c) {
@@ -850,12 +841,7 @@ public final class StateSync {
             if ((c.getType().isScheme() || c.getType().isVanguard()) && grpIdOf(c) == 0) continue;       // a scheme / avatar the client has no row for (card DB built before Archenemy / Momir)
             int iid = track(s, c, zid);
             z.addObjectInstanceIds(iid);
-            // "Your opponents play with their hands revealed" (Telepathy, MayLookAt on their hand): the card is known, shown face-up in their hand
-            // like a revealed one (a RevealedCard object over the hidden card)
             if (hidden && t == ZoneType.Hand && c.mayPlayerLook(human) && revealsHand(c)) knownCards.add(c.getId());
-            // a known card of the opponent's hand (Duress, Thoughtseize, Telepathy) is shown as itself, not only as a RevealedCard object: the client
-            // stamps a RevealedCard on any face-down card of that hand, and when a known card left the hand its stamp moved to another face-down
-            // card (often the one just drawn), so later draws looked revealed. A face-up hand object keeps the stamp off the hidden cards
             boolean knownInHand = hidden && t == ZoneType.Hand && knownCards.contains(c.getId());
             s.objs.put(iid, objectInfo(s, c, iid, zid, t, hidden && !revealed.contains(c.getId()) && !keptRevealed(c) && !knownInHand));
             if (t == ZoneType.Battlefield && c.isRoom()) addRoomHalves(s, z, c, iid, zid);
@@ -1082,7 +1068,25 @@ public final class StateSync {
         if (mutated) grp = mutationBaseGrp(c);      // the permanent's own card; the top card is the overlay (see addMutationChildren)
         o.setGrpId(grp).setOverlayGrpId(overlay);
         if (exiledFaceDown) o.setIsFacedown(true).addViewers(HUMAN_SEAT);
-        else if (c.isFaceDown()) o.setIsFacedown(true);
+        else if (c.isFaceDown()) {
+            o.setIsFacedown(true);
+            if (t == ZoneType.Battlefield || t == ZoneType.Stack) {
+                boolean inspectable = c.getController() == human;
+                if (inspectable) o.addViewers(HUMAN_SEAT);
+                int reason = c.isCloaked() ? 7 : c.isManifested() ? 3 : 2;
+                AnnotationInfo.Builder fd = AnnotationInfo.newBuilder().addAffectedIds(iid).addType(AnnotationType.AnnotationType_FaceDown);
+                if (inspectable && reason == 2) {
+                    for (CardDb.Ability a : db.abilities(grp)) {
+                        if (a.text() != null && a.text().matches("(?is)^(mega)?(morph|disguise).*")) {
+                            if (a.text().startsWith("Disguise")) reason = 6;
+                            fd.addDetails(intDetail("abilityGrpId", a.id()));
+                            break;
+                        }
+                    }
+                }
+                s.persistent.put("facedown:" + iid, fd.addDetails(intDetail("REASON", reason)));
+            }
+        }
         // the client treats a two-faced object without othersideGrpId as "not double-faced": its transform hanger then reads "Can't Transform"
         // (Search for Azcanta, Delver), and it skips the other face's abilities. The other side of a transform / modal / flip card is its linked face.
         else if (c.isTransformable() || c.isModal() || c.isFlipCard()) {
@@ -1109,7 +1113,7 @@ public final class StateSync {
         // The client refreshes a card (and its door locks) only when its ability id sequence changes, and designations alone do not count:
         // flip the order each time a door opens (none/both: as printed, one open: reversed), so every unlock is a visible change.
         if (t == ZoneType.Battlefield && c.isRoom() && c.getUnlockedRooms().size() % 2 == 1) java.util.Collections.reverse(abilityIds);
-        if (t == ZoneType.Battlefield && hasNoAbilities(c)) abilityIds.clear();      // "loses all abilities" (Oko's Elk...)
+        if (t == ZoneType.Battlefield && !c.isFaceDown() && hasNoAbilities(c)) abilityIds.clear();      // "loses all abilities" (Oko's Elk...)
         for (int id : abilityIds) {
             printed.add(id);
             o.addUniqueAbilities(com.wizards.mtga.gre.UniqueAbilityInfo.newBuilder().setId(uniqueAbilityId(iid, id)).setGrpId(id));
@@ -1696,15 +1700,6 @@ public final class StateSync {
             }
             announceReveals.clear();
         }
-        // a revealed card that stays face-up in the opponent's hand: the client creates the reveal from this annotation (its generator for
-        // new RevealedCard objects only serves undo); the object it names is the one with the hand as its zone
-        createdReveals.retainAll(s.objs.keySet());
-        for (GameObjectInfo o : s.objs.values()) {
-            if (o.getType() != GameObjectType.GameObjectType_RevealedCard || (o.getZoneId() != 42 && o.getZoneId() != 32)) continue;
-            if (createdReveals.add(o.getInstanceId())) {
-                out.add(ann(AnnotationType.AnnotationType_RevealedCardCreated, o.getInstanceId(), o.getInstanceId()).build());
-            }
-        }
         Map<Long, Integer> animated = new HashMap<>();
         for (IdChange ch : s.idChanges) {
             GameObjectInfo now = s.objs.get(ch.newId());
@@ -1901,7 +1896,9 @@ public final class StateSync {
         if (ev instanceof forge.game.event.GameEventZone z && game.getStack().isResolving()) {
             // the per-card zone notification that follows each move: it would flush the held diff after every card of a mill / exile
             ZoneType zt = z.zoneType();
-            return zt == ZoneType.Library || zt == ZoneType.Graveyard || zt == ZoneType.Exile;
+            // The battlefield collection changes before static effects are applied.
+            // Wait for the completed move so Constructs never appear at their base 0/0.
+            return zt == ZoneType.Battlefield || zt == ZoneType.Library || zt == ZoneType.Graveyard || zt == ZoneType.Exile;
         }
         if (ev instanceof forge.game.event.GameEventCardChangeZone e && game.getStack().isResolving()) {
             ZoneType from = e.from() == null ? null : e.from().zoneType(), to = e.to() == null ? null : e.to().zoneType();
