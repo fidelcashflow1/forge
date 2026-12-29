@@ -143,7 +143,17 @@ public final class QueueCheck {
         check(formats.problem("Brawl", brawl.cards(), java.util.List.of(), 0) != null, "Brawl refuses a deck without a commander");
         check(formats.problem("Standard", deck("Mountain", 60), brawl.commanders(), 0) != null, "Standard refuses a commander");
 
-        // the eleventh direct challenge slot ("10", issue #14): any 40+ cards, a constructed-type client format under its own alias
+        // Both extra direct challenge slots must survive the trip through the coordinator.
+        for (String slot : ChallengeService.FORMAT_OF.keySet()) {
+            String name = ChallengeService.coordinatorName(slot);
+            check(name.matches("DirectGame[A-Za-z]{0,30}") && slot.equals(ChallengeService.clientSlot(name)),
+                    "challenge slot round trip " + slot);
+        }
+        check(ForgeFormats.COMMANDER.equals(ChallengeService.FORMAT_OF.get("11"))
+                && formats.response().getFormatsList().stream().anyMatch(f -> "DirectGameCommander".equals(f.getName())
+                        && f.getMainDeckQuota().getMin() == 99 && f.getCommandZoneQuota().getMin() == 1
+                        && f.getCommandZoneQuota().getMax() == 2 && f.getCardCountRestrictionInternal() == 1),
+                "Commander challenge selects a singleton deck with a command zone");
         String forty = ChallengeService.FORMAT_OF.get("10");
         check(ForgeFormats.DRAFT_DECK.equals(forty) && formats.problem(forty, deck("Lightning Bolt", 4, "Mountain", 36), 0) == null
                 && formats.problem(forty, deck("Mountain", 39), 0) != null, "the 40-card challenge slot takes any 40 cards, not 39");

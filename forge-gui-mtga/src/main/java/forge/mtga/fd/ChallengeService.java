@@ -37,10 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code ChallengeNotification}s. When both players have "issued" (after the launch countdown) the coordinator hands out a relay room and
  * the match runs like any online match: the challenger's engine hosts.
  *
- * <p>Format: the challenge screen has fixed slots; ours are re-skinned: DirectGame = Standard, DirectGameBrawl = Pioneer,
- * DirectGameTournamentExplorer = Brawl, DirectGameTournamentTimeless = Historic, DirectGameAlchemy = Modern, DirectGameLimited = Legacy, DirectGameTournamentMode = Vintage, DirectGameTournamentLimited = Pauper, DirectGameTournamentHistoric = Premodern, DirectGameTournamentAlchemy = Timeless / all cards (the bridge's
- * ChallengeSlots rebuilds the client's spinners to match; ForgeFormats.DIRECT_SLOTS). Best of 3 and "who plays first"
- * are not supported yet (one game, the engine decides).
+ * <p>The bridge's ChallengeSlots and ForgeFormats.DIRECT_SLOTS supply the same formats as FORMAT_OF.
+ * Keep the challenge event ID separate from the deck format so the host can choose Commander rules.
  */
 final class ChallengeService {
     static final List<String> COMMANDS = List.of("ChallengeCreate", "ChallengeJoin", "ChallengeExit", "ChallengeClose", "ChallengeKick", "ChallengeReady",
@@ -53,14 +51,31 @@ final class ChallengeService {
             Map.entry("DirectGameTournamentLimited", "Pauper"), Map.entry("DirectGameTournamentHistoric", "Premodern"),
             Map.entry("DirectGameTournamentExplorer", "Brawl"), Map.entry("DirectGameTournamentTimeless", "Historic"),
             Map.entry("DirectGameTournamentAlchemy", "Timeless"),
-            // the eleventh slot (bridge ChallengeSlots): a match type beyond the client's enum, named by its number; any 40+ cards (issue #14)
-            Map.entry("10", ForgeFormats.DRAFT_DECK));
+            // ChallengeSlots extends the client enum with numeric values for 40-Card and Commander.
+            Map.entry("10", ForgeFormats.DRAFT_DECK), Map.entry("11", ForgeFormats.COMMANDER));
+
+    // Arena parses extra enum slots as numeric strings. The coordinator accepts DirectGame names only.
+    static String coordinatorName(String slot) {
+        return switch (slot) {
+            case "10" -> "DirectGameForty";
+            case "11" -> "DirectGameCommander";
+            default -> slot;
+        };
+    }
+
+    static String clientSlot(String name) {
+        return switch (name) {
+            case "DirectGameForty" -> "10";
+            case "DirectGameCommander" -> "11";
+            default -> name;
+        };
+    }
 
     /** The event id every challenge match is created with (the client treats it as its private game). */
     static final String EVENT = "DirectGame";
 
     /** What a player's own server needs to start the match once the coordinator has paired both sides. */
-    private record Pending(Map<String, Integer> human, Map<String, Integer> printing, Map<String, Integer> sideboard, int gamesToWin, int firstSeat, PublicProfile me, String companion, java.util.List<String> commanders) { }
+    private record Pending(Map<String, Integer> human, Map<String, Integer> printing, Map<String, Integer> sideboard, int gamesToWin, int firstSeat, PublicProfile me, String companion, java.util.List<String> commanders, String format) { }
 
     private final FrontDoor fd;
     private final SocialClient social;
@@ -133,7 +148,7 @@ final class ChallengeService {
 
     private Object settings(ChallengeSetSettingsReq req) throws IOException {
         JsonObject b = new JsonObject();
-        b.addProperty("name", req.getChallengeName());
+        b.addProperty("name", coordinatorName(req.getChallengeName()));
         b.addProperty("playFirst", new String[] {"Random", "Challenger", "Opponent"}[Math.max(0, Math.min(2, req.getPlayFirstInternal()))]);
         b.addProperty("winCondition", req.getWinConditionInternal() >= 2 ? "BestOf3" : "SingleElimination");
         b.addProperty("limit", 2);
@@ -144,7 +159,7 @@ final class ChallengeService {
     private Object ready(ChallengeReadyReq req) throws IOException {
         JsonObject stored = fd.decks().get(req.getDeckId());
         if (stored == null) return new FrontDoor.Err(7000, "deck not found");
-        String name = social.api("GET", "/challenges/" + req.getChallengeId(), null).getAsJsonObject("challenge").get("name").getAsString();
+        String name = clientSlot(social.api("GET", "/challenges/" + req.getChallengeId(), null).getAsJsonObject("challenge").get("name").getAsString());
         String problem = fd.deckProblem(FORMAT_OF.getOrDefault(name, "Standard"), stored.getAsJsonObject("Deck"));
         if (problem != null) return new FrontDoor.Err(7000, problem);
         JsonObject summary = stored.getAsJsonObject("Summary");
@@ -171,7 +186,7 @@ final class ChallengeService {
         JsonObject stored = fd.decks().get(req.getDeckId());
         if (stored == null) return new FrontDoor.Err(7000, "deck not found");
         JsonObject challenge = social.api("GET", "/challenges/" + req.getChallengeId(), null).getAsJsonObject("challenge");
-        String name = challenge.get("name").getAsString();
+        String name = clientSlot(challenge.get("name").getAsString());
         JsonObject deck = stored.getAsJsonObject("Deck");
         String problem = fd.deckProblem(FORMAT_OF.getOrDefault(name, "Standard"), deck);
         if (problem != null) return new FrontDoor.Err(7000, problem);
@@ -179,7 +194,7 @@ final class ChallengeService {
         int gamesToWin = winCondition(s(challenge, "winCondition"));        // 2 = best of three
         pending.put(req.getChallengeId(), new Pending(cards.human(), cards.printing(), gamesToWin > 1 ? cards.sideboard() : Map.of(), gamesToWin, firstSeat(s(challenge, "playFirst")),
                 fd.profile().forDeck(stored.getAsJsonObject("Summary")), cards.companion(),
-                ForgeFormats.isCommanderFormat(FORMAT_OF.get(name)) ? cards.commanders() : java.util.List.of()));
+                ForgeFormats.isCommanderFormat(FORMAT_OF.get(name)) ? cards.commanders() : java.util.List.of(), FORMAT_OF.get(name)));
         try {
             return post(req.getChallengeId(), "issue", new JsonObject());
         } catch (IOException e) {
@@ -266,7 +281,7 @@ final class ChallengeService {
         String name = full.contains("#") ? full.substring(0, full.lastIndexOf('#')) : full;
         Coordinator.Paired paired = new Coordinator.Paired(fd.peer().coordinator(), m.get("role").getAsString(), m.get("match").getAsString(), m.get("token").getAsString(),
                 name, true, opp.get("playerId").getAsString());
-        Thread t = new Thread(() -> fd.playOnline(s, paired, p.human(), p.printing(), p.sideboard(), p.gamesToWin(), p.firstSeat(), p.me(), EVENT, fd.peer(), p.companion(), p.commanders()), "challenge-match");
+        Thread t = new Thread(() -> fd.playOnline(s, paired, p.human(), p.printing(), p.sideboard(), p.gamesToWin(), p.firstSeat(), p.me(), EVENT, fd.peer(), p.companion(), p.commanders(), p.format()), "challenge-match");
         t.setDaemon(true);
         t.start();
     }
@@ -298,7 +313,7 @@ final class ChallengeService {
 
     /** The coordinator's challenge as the client's protobuf {@code Challenge}. */
     private static Challenge proto(JsonObject c) {
-        Challenge.Builder b = Challenge.newBuilder().setChallengeId(s(c, "id")).setChallengeTitle(s(c, "title")).setChallengeName(s(c, "name"))
+        Challenge.Builder b = Challenge.newBuilder().setChallengeId(s(c, "id")).setChallengeTitle(s(c, "title")).setChallengeName(clientSlot(s(c, "name")))
                 .setPlayFirstInternal(playFirst(s(c, "playFirst"))).setWinConditionInternal(winCondition(s(c, "winCondition")))
                 .setOwnerPlayerId(s(c, "owner")).setChallengeLimit(c.get("limit").getAsInt());
         for (JsonElement e : c.getAsJsonArray("players")) {
@@ -322,7 +337,7 @@ final class ChallengeService {
         JsonObject o = new JsonObject();
         o.addProperty("ChallengeId", s(c, "id"));
         o.addProperty("ChallengeTitle", s(c, "title"));
-        o.addProperty("ChallengeName", s(c, "name"));
+        o.addProperty("ChallengeName", clientSlot(s(c, "name")));
         o.addProperty("PlayFirstInternal", playFirst(s(c, "playFirst")));
         o.addProperty("WinConditionInternal", winCondition(s(c, "winCondition")));
         o.addProperty("OwnerPlayerId", s(c, "owner"));

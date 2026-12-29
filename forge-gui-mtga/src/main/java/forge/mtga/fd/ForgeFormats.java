@@ -220,6 +220,7 @@ public final class ForgeFormats {
             Map.entry("Legacy", List.of("DirectGameLimited")), Map.entry("Vintage", List.of("DirectGameVintage")),
             Map.entry("Pauper", List.of("DirectGamePauper")), Map.entry("Premodern", List.of("DirectGamePremodern")), Map.entry(BRAWL, List.of("DirectGameBrawl")),
             Map.entry("Historic", List.of("DirectGameHistoric")), Map.entry("Timeless", List.of("DirectGameTimeless")),
+            Map.entry(COMMANDER, List.of("DirectGameCommander")),
             Map.entry(DRAFT_DECK, List.of("DirectGameForty")));      // the 40-card slot: any 40+ cards (a constructed-type format: see DRAFT_DECK)
 
     public synchronized GetFormatsResponse response() {

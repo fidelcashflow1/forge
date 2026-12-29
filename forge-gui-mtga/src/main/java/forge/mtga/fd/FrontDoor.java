@@ -955,7 +955,7 @@ public final class FrontDoor {
                 if (!ticket.result().isCancelled()) System.out.println("[mtga] FD online: no match (" + err.getMessage() + ")");
                 return;
             }
-            Thread t = new Thread(() -> playOnline(s, paired, human, printing, sideboard, PlayQueues.gamesToWin(eventId), -1, me, eventId, p, companion, commanders), "online-match");
+            Thread t = new Thread(() -> playOnline(s, paired, human, printing, sideboard, PlayQueues.gamesToWin(eventId), -1, me, eventId, p, companion, commanders, PlayQueues.formatOf(eventId)), "online-match");
             t.setDaemon(true);
             t.start();
         });
@@ -1010,11 +1010,11 @@ public final class FrontDoor {
      */
     void playOnline(FdSession s, forge.mtga.peer.Coordinator.Paired paired, Map<String, Integer> human, Map<String, Integer> printing,
                     Map<String, Integer> sideboard, int gamesToWin, int firstSeat, PublicProfile me, String eventId, Peer p, String companion) {
-        playOnline(s, paired, human, printing, sideboard, gamesToWin, firstSeat, me, eventId, p, companion, java.util.List.of());
+        playOnline(s, paired, human, printing, sideboard, gamesToWin, firstSeat, me, eventId, p, companion, java.util.List.of(), PlayQueues.formatOf(eventId));
     }
 
     void playOnline(FdSession s, forge.mtga.peer.Coordinator.Paired paired, Map<String, Integer> human, Map<String, Integer> printing,
-                    Map<String, Integer> sideboard, int gamesToWin, int firstSeat, PublicProfile me, String eventId, Peer p, String companion, java.util.List<String> commanders) {
+                    Map<String, Integer> sideboard, int gamesToWin, int firstSeat, PublicProfile me, String eventId, Peer p, String companion, java.util.List<String> commanders, String format) {
         String matchId = paired.match();
         System.out.println("[mtga] FD online: paired with " + paired.opponent() + " as " + paired.role() + ", match " + matchId);
         onlineMatches.put(matchId, eventId);
@@ -1026,7 +1026,7 @@ public final class FrontDoor {
                 room.setGamesToWin(gamesToWin);
                 room.setFirstSeat(firstSeat);
                 room.setMomir(PlayQueues.isMomir(eventId));
-                room.setCommanderGame(ForgeFormats.COMMANDER.equals(PlayQueues.formatOf(eventId)));
+                room.setCommanderGame(ForgeFormats.COMMANDER.equals(format));
                 forge.mtga.MatchSetup.publish(new forge.mtga.MatchSetup(matchId, human, Map.of(), printing, "", mine));
                 mine.setOutcomeListener(outcomeReport(paired, eventId));
                 p.host().offer(new forge.mtga.peer.PeerHost.Offer(matchId, room, me, eventId, guest -> pushMatchCreated(s, matchId, me, profile.sanitize(vouched(guest, paired)), eventId, commanders, room.commanders(1))));
