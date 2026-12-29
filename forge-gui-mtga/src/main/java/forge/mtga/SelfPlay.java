@@ -223,6 +223,10 @@ public final class SelfPlay {
                 System.out.println("  chimes rig: player choices asked " + PLAYER_CHOICES.get() + (PLAYER_CHOICES.get() > 0 ? "" : "  (WRONG)"));
                 if (PLAYER_CHOICES.get() == 0) failed++;
             }
+            if (rig.equals("wrangler") && !fc.tokenOffered || rig.equals("lwaxana") && !fc.untapAsked) {
+                System.out.println("Missing rig choice: token sacrifice=" + fc.tokenOffered + " untap=" + fc.untapAsked);
+                failed++;
+            }
             if (rig.equals("morphundo") && !(fc.morphUndone && fc.morphRecast && fc.morphVisible)
                     || rig.equals("sozin") && !fc.sozinX || rig.equals("construct") && !fc.constructSeen) {
                 System.out.println("Missing rig results: undo=" + fc.morphUndone + " recast=" + fc.morphRecast
@@ -942,6 +946,7 @@ public final class SelfPlay {
 
         private static ClientToGREMessage.Builder msg(ClientMessageType t) { return ClientToGREMessage.newBuilder().setType(t); }
 
+        private boolean wranglerFirst, tokenOffered, untapAsked;
         private int morphTurn;
         private boolean morphUndone, morphRecast, morphVisible, sozinX, constructSeen;
         private boolean foodChoice, morphChoice, blightChoice, powderRequested, powderRedraw, waterbendChoice, angelBlocked, angelOffered;
@@ -1166,7 +1171,7 @@ public final class SelfPlay {
                 case GREMessageType_MulliganReq -> {
                     requests++;
                     boolean mull = mulligans < 2 && rnd.nextInt(3) == 0 && !"sami".equals(System.getProperty("mtga.rig")) && !"mill".equals(System.getProperty("mtga.rig")) && !"room".equals(System.getProperty("mtga.rig")) && !"arrow".equals(System.getProperty("mtga.rig")) && !"phasing".equals(System.getProperty("mtga.rig")) && !"addcost".equals(System.getProperty("mtga.rig")) && !"sprawl".equals(System.getProperty("mtga.rig")) && !"reduce".equals(System.getProperty("mtga.rig")) && !"station".equals(System.getProperty("mtga.rig")) && !"reflect".equals(System.getProperty("mtga.rig"))
-                            && !java.util.Set.of("flail", "butcher", "gemstone", "wish", "xanathar", "coverup", "mdfc", "bo3pips", "xantcha", "chimes", "exert", "charm", "pandemonium", "minusx", "conjure", "xtargets", "theend", "rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies", "angel", "powder", "choices", "waterbend", "sozin", "construct", "morphundo", "provisioner", "submersible").contains(String.valueOf(System.getProperty("mtga.rig")));      // a rig keeps its hand: a mulligan would shuffle the rigged cards away
+                            && !java.util.Set.of("flail", "butcher", "gemstone", "wish", "xanathar", "coverup", "mdfc", "bo3pips", "xantcha", "chimes", "exert", "charm", "pandemonium", "minusx", "conjure", "xtargets", "theend", "rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies", "angel", "powder", "choices", "waterbend", "sozin", "construct", "morphundo", "provisioner", "submersible", "lwaxana", "wrangler").contains(String.valueOf(System.getProperty("mtga.rig")));      // a rig keeps its hand: a mulligan would shuffle the rigged cards away
                     boolean powder = "powder".equals(System.getProperty("mtga.rig"));
                     if (powder) {
                         mull = !powderRequested;
@@ -1399,6 +1404,8 @@ public final class SelfPlay {
                     boolean gemstone = "gemstone".equals(System.getProperty("mtga.rig")) && oam.getSourceId() != 0
                             && objs.get(oam.getSourceId()) != null && objs.get(oam.getSourceId()).getGrpId() == TITLE_DB.grpId("Gemstone Caverns");
                     if (gemstone) GEMSTONE_ASKED.incrementAndGet();
+                    if ("lwaxana".equals(System.getProperty("mtga.rig")) && String.valueOf(debugName(oam.getSourceId())).startsWith("Lwaxana"))
+                        untapAsked = true;
                     ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_OptionalActionResp);
                     r.getOptionalRespBuilder().setResponse(gemstone || powderRequested || "sozin".equals(System.getProperty("mtga.rig")) || rnd.nextBoolean() ? OptionResponse.OptionResponse_Allow_Yes : OptionResponse.OptionResponse_Cancel_No);
                     reply(r);
@@ -1417,7 +1424,11 @@ public final class SelfPlay {
                         for (int id : sn.getIdsList()) if (objs.get(id) == null || objs.get(id).getType() != GameObjectType.GameObjectType_Ability) problem("trigger order id is not an ability in state");
                         TRIGGER_ORDERS.incrementAndGet();
                         List<Integer> ids = new ArrayList<>(sn.getIdsList());
-                        Collections.shuffle(ids, rnd);
+                        if ("wrangler".equals(System.getProperty("mtga.rig"))) {
+                            // Last ID resolves first. Wrangler must be able to sacrifice the still-live token.
+                            ids.sort(java.util.Comparator.comparing(id -> objs.get(id).getObjectSourceGrpId() == TITLE_DB.grpId("Targ Wrangler")));
+                            wranglerFirst = ids.size() == 2 && objs.get(ids.get(1)).getObjectSourceGrpId() == TITLE_DB.grpId("Targ Wrangler");
+                        } else Collections.shuffle(ids, rnd);
                         ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_SelectNResp);
                         r.getSelectNRespBuilder().addAllIds(ids).setUseArbitrary(com.wizards.mtga.gre.OrderingType.OrderingType_OrderAsIndicated);
                         reply(r);
@@ -1472,6 +1483,10 @@ public final class SelfPlay {
                     }
                     if (sn.getStaticList() == com.wizards.mtga.gre.StaticList.StaticList_SubTypes) SUBTYPE_CHOICES.incrementAndGet();
                     Collections.shuffle(ids, rnd);
+                    if (wranglerFirst && !tokenOffered && ids.size() == 3 && ids.contains(181) && ids.contains(182)) {
+                        ids.sort(java.util.Comparator.comparing(id -> id == 181 || id == 182));
+                        tokenOffered = true;
+                    }
                     if ("charm".equals(System.getProperty("mtga.rig")) && sn.getIdType() == IdType.IdType_PromptParameterIndex) {      // Vision Charm: the land-type mode (two type choices)
                         for (int i = 0; i < sn.getPrompt().getParametersCount(); i++) {
                             if (sn.getPrompt().getParameters(i).getStringValue().startsWith("Choose a land type") && ids.contains(i + 1)) { ids.remove(Integer.valueOf(i + 1)); ids.add(0, i + 1); }
@@ -1633,7 +1648,7 @@ public final class SelfPlay {
                     if (attackPlan == null) {      // new declaration: all-attack, none, or click attackers one by one (deltas)
                         attackPlan = new ArrayDeque<>();
                         expectedAttackers.clear();
-                        int mode = "dmgassign".equals(System.getProperty("mtga.rig")) ? 0 : rnd.nextInt(3);      // dmgassign: the Unicorn always attacks
+                        int mode = java.util.Set.of("dmgassign", "wrangler").contains(String.valueOf(System.getProperty("mtga.rig"))) ? 0 : rnd.nextInt(3);      // dmgassign: the Unicorn always attacks
                         if (mode == 0) {      // "All Attack" only selects; the echo must show everyone, then we submit
                             for (Attacker a : dr.getAttackersList()) expectedAttackers.add(a.getAttackerInstanceId());
                             ClientToGREMessage.Builder r = msg(ClientMessageType.ClientMessageType_DeclareAttackersResp);

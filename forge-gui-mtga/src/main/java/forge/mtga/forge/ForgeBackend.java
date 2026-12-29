@@ -1309,6 +1309,15 @@ public final class ForgeBackend implements GameBackend {
             rigAdd(opponent, "Lightning Bolt", ZoneType.Hand, 0);
             return;
         }
+        if ("lwaxana".equals(rig)) {
+            rigAdd(p, "Lwaxana Troi, Charming Guest", ZoneType.Battlefield, 0).setTapped(true);
+            return;
+        }
+        if ("wrangler".equals(rig)) {
+            rigAdd(p, "Targ Wrangler", ZoneType.Battlefield, 0);
+            rigAdd(p, "L'Rell, Fierce Visionary", ZoneType.Battlefield, 0);
+            return;
+        }
         if ("trigorder".equals(rig)) {      // Biogenic Ooze and Alert Heedbonder (both "at the beginning of your end step") in play: the player orders the two triggers
             rigAdd(p, "Forest", ZoneType.Battlefield, 0);
             rigAdd(p, "Biogenic Ooze", ZoneType.Battlefield, 0);
@@ -5130,6 +5139,11 @@ public final class ForgeBackend implements GameBackend {
                 Boolean odd = askParity(sa == null ? null : sa.getHostCard());
                 if (odd != null) return odd;
             }
+            if (live() && kindOfChoice == forge.game.player.PlayerController.BinaryChoiceType.UntapOrLeaveTapped && sa != null) {
+                Card source = sa.getHostCard();
+                return askOptional(source, PROMPT_FORGE_TEXT, List.of(textParam("Text", "Untap " + source.getName() + "?")),
+                        "untap " + source.getName());
+            }
             if (live() && kindOfChoice == forge.game.player.PlayerController.BinaryChoiceType.TapOrUntap && sa != null) {
                 return askTapOrUntap(sa);
             }
@@ -5238,6 +5252,8 @@ public final class ForgeBackend implements GameBackend {
             if (!live() || valid.isEmpty()) return super.choosePermanentsToSacrifice(sa, min, max, valid, message);
             int m = Math.min(max, valid.size());
             int prompt = promptFor(message);
+            if (m == 1 && min == 1 && "nonland permanent".equalsIgnoreCase(message))
+                prompt = db.promptId("Sacrifice a nonland permanent.");
             CardCollection chosen = askSelectCards(new ArrayList<>(valid), Math.min(min, m), m, com.wizards.mtga.gre.SelectionContext.SelectionContext_Resolution,
                     prompt != 0 ? prompt : m == 1 ? PROMPT_SACRIFICE : 0, null, sa == null ? null : sa.getHostCard());
             return chosen.size() >= Math.min(min, m) ? chosen : super.choosePermanentsToSacrifice(sa, min, max, valid, message);

@@ -313,7 +313,7 @@ public final class ForgeMtgaMain {
             red.clear();
             red.put("Mountain", 40);
         }
-        if (java.util.Set.of("rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies", "angel", "powder", "choices", "waterbend", "sozin", "construct", "morphundo", "provisioner", "submersible").contains(String.valueOf(rig))) {      // test rigs for the 2026-11-27 reports:
+        if (java.util.Set.of("rollick", "mutate", "foretell", "suspend", "anor", "telepathy", "trigorder", "snapback", "unlesssac", "tablet", "duress", "dmgassign", "flunkies", "angel", "powder", "choices", "waterbend", "sozin", "construct", "morphundo", "provisioner", "submersible", "lwaxana", "wrangler").contains(String.valueOf(rig))) {      // test rigs for the 2026-11-27 reports:
             // Deadly Rollick free with mana open, mutate, foretold and suspended cards in exile, Flame of Anor's modes, Telepathy, trigger order; a passive opponent
             green.clear();
             green.put(switch (rig) {
