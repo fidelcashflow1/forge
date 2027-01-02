@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Forge's own image fetcher without a UI: Forge picks the Scryfall URLs (set code mapping, faces, CDN cache), skips
@@ -84,14 +85,23 @@ final class ArtFetcher extends ImageFetcher {
             for (String url : urls) {
                 if (download(url, dest)) {
                     System.out.println("[art] saved " + dest);
-                    edt.execute(notifyObservers);
                     result.complete(dest);
+                    try {
+                        edt.execute(notifyObservers);
+                    } catch (RejectedExecutionException stopped) {
+                        if (!edt.isShutdown()) throw stopped;
+                    }
                     return;
                 }
             }
             System.err.println("[art] no art for " + dest.getName());
             result.complete(null);
         };
+    }
+
+    void close() {
+        edt.shutdownNow();
+        fetches.values().forEach(result -> result.cancel(false));
     }
 
     /** One URL to {@code dest} (via a temporary file so nothing reads a partial image), with Forge's Scryfall etiquette. */
@@ -112,16 +122,29 @@ final class ArtFetcher extends ImageFetcher {
                 c.disconnect();
                 return false;
             }
-            dest.getParentFile().mkdirs();
-            File tmp = new File(dest.getPath() + ".tmp");
             try (InputStream in = c.getInputStream()) {
-                Files.copy(in, tmp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                saveCrop(in, dest);
             }
-            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
             return true;
         } catch (Exception e) {
             System.err.println("[art] " + url + ": " + e);
             return false;
+        }
+    }
+
+    // Independent Arena instances share Forge's cache, but must never share an in-progress download.
+    static void saveCrop(InputStream in, File dest) throws java.io.IOException {
+        var dir = Files.createDirectories(dest.toPath().getParent());
+        var tmp = Files.createTempFile(dir, "crop-", ".tmp");
+        try {
+            Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(tmp, dest.toPath());
+            } catch (java.nio.file.FileAlreadyExistsException otherWriter) {
+                if (!dest.isFile()) throw otherWriter;
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 }
